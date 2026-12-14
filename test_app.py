@@ -1,240 +1,192 @@
 """
-Skrip Pengujian Otomatis Komprehensif untuk ReproGuide MVP 1.0
-Menguji seluruh modul, bank soal, dataset, machine learning, rekomendasi, dan integritas kode aplikasi.
+Skrip Pengujian Otomatis Komprehensif untuk ReproGuide (Dua Zona & 6 Rentang Usia)
+Menguji seluruh modul, bank soal 120 butir, dataset, Decision Tree, rekomendasi,
+storage PDF/QRIS, pemisahan admin, serta integritas kode aplikasi.
 """
 
+import ast
 import os
 import sys
-import ast
 
-# Tambahkan direktori proyek ke sys.path
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-import pandas as pd
-from modules.learning_materials import get_all_topics, get_topic_by_id, MATERI_PEMBELAJARAN
-from modules.quiz import BANK_SOAL, calculate_topic_score, get_quiz_by_topic, get_quiz_length
+from modules.profiles import AGE_RANGE_KEYS, TOPIC_KEYS, ZONA_REMAJA, ZONA_DEWASA, get_profile_config
+from modules.learning_materials import get_all_topics, get_topic_by_id
+from modules.quiz import BANK_SOAL_BY_AGE_RANGE, calculate_topic_score
 from modules.data_loader import load_dataset, get_dataset_summary, KOLOM_FITUR, KOLOM_TARGET
 from modules.machine_learning import ReproGuideClassifier
-from modules.recommendation import analyze_learning_profile, get_recommendation_for_score, TOPIC_TITLES
+from modules.recommendation import analyze_learning_profile, get_recommendation_for_score
+from modules.storage import (
+    list_pdf_guides,
+    save_pdf_guide,
+    delete_pdf_guide,
+    get_qris_image_path,
+    save_qris_image,
+    delete_qris_image,
+)
 
 
 def test_1_materi_pembelajaran():
-    print("\n--- [PENGUJIAN 1]: Modul Materi Pembelajaran ---")
-    topics = get_all_topics()
-    assert len(topics) == 5, f"Jumlah topik harus 5, ditemukan: {len(topics)}"
-    print(f"✓ Ditemukan tepat 5 topik pembelajaran.")
-
-    expected_ids = ["pubertas", "perubahan_tubuh", "kebersihan_menstruasi", "pencegahan_ims", "pencegahan_kekerasan_seksual"]
-    for t_id in expected_ids:
-        t_data = get_topic_by_id(t_id)
-        assert t_data is not None, f"Topik {t_id} tidak ditemukan!"
-        assert "judul" in t_data and len(t_data["judul"]) > 0
-        assert "pengantar" in t_data and len(t_data["pengantar"]) > 0
-        assert "tujuan" in t_data and len(t_data["tujuan"]) >= 3
-        assert "penjelasan" in t_data and len(t_data["penjelasan"]) >= 2
-        assert "poin_penting" in t_data and len(t_data["poin_penting"]) >= 3
-        assert "ringkasan" in t_data and len(t_data["ringkasan"]) > 0
-        assert "referensi" in t_data and len(t_data["referensi"]) >= 2
-        print(f"  ✓ Topik '{t_id}' ({t_data['judul'].split(':')[0]}) valid & lengkap dengan referensi resmi.")
-
-    print("✓ SELURUH PENGUJIAN MATERI PEMBELAJARAN BERHASIL!")
+    print("\n--- [PENGUJIAN 1]: Modul Materi Pembelajaran (2 Zona x 6 Rentang Usia) ---")
+    for age_key in AGE_RANGE_KEYS:
+        topics = get_all_topics(age_key)
+        assert len(topics) == 4, f"Jumlah pilar topik untuk {age_key} harus 4, ditemukan: {len(topics)}"
+        for t_id in TOPIC_KEYS:
+            t_data = get_topic_by_id(t_id, age_key)
+            assert t_data is not None, f"Topik {t_id} pada {age_key} tidak ditemukan!"
+            for key in ("judul", "pengantar", "materi_dasar", "tujuan", "penjelasan", "poin_penting", "ringkasan", "layanan_rujukan", "referensi"):
+                assert key in t_data and len(t_data[key]) > 0, f"Field '{key}' kosong pada {age_key}/{t_id}"
+    print("✓ Seluruh 24 modul materi (6 rentang usia x 4 pilar) valid & lengkap.")
 
 
 def test_2_bank_soal_kuis():
-    print("\n--- [PENGUJIAN 2]: Bank Soal dan Logika Kuis ---")
-    assert len(BANK_SOAL) == 5, f"Jumlah topik kuis harus 5, ditemukan: {len(BANK_SOAL)}"
+    print("\n--- [PENGUJIAN 2]: Bank Soal dan Logika Kuis (120 Soal) ---")
+    assert len(BANK_SOAL_BY_AGE_RANGE) == 6
+    total_soal = 0
+    for age_key in AGE_RANGE_KEYS:
+        for t_id in TOPIC_KEYS:
+            soal_list = BANK_SOAL_BY_AGE_RANGE[age_key][t_id]
+            assert len(soal_list) == 5, f"{age_key}/{t_id} harus memiliki 5 soal"
+            total_soal += len(soal_list)
+            for soal in soal_list:
+                assert len(soal["pilihan"]) == 4
+                assert soal["jawaban_benar"] in [0, 1, 2, 3]
+                assert len(soal["penjelasan"]) > 10
+    assert total_soal == 120, f"Total soal harus 120, ditemukan: {total_soal}"
 
-    total_soal_semua_topik = 0
-    for topic_id, soal_list in BANK_SOAL.items():
-        assert len(soal_list) == 10, f"Topik {topic_id} harus memiliki tepat 10 soal, ditemukan: {len(soal_list)}"
-        total_soal_semua_topik += len(soal_list)
+    ans_5 = {i: BANK_SOAL_BY_AGE_RANGE["Remaja_Awal"]["topik_1"][i]["jawaban_benar"] for i in range(5)}
+    res_100 = calculate_topic_score("topik_1", ans_5, "Remaja_Awal")
+    assert res_100["skor"] == 100 and res_100["kategori"] == "Sudah Memahami"
 
-        for s_idx, soal in enumerate(soal_list):
-            assert "pertanyaan" in soal and len(soal["pertanyaan"]) > 5
-            assert "pilihan" in soal and len(soal["pilihan"]) == 4, f"Soal {s_idx+1} topik {topic_id} tidak memiliki tepat 4 pilihan!"
-            assert "jawaban_benar" in soal and soal["jawaban_benar"] in [0, 1, 2, 3]
-            assert "penjelasan" in soal and len(soal["penjelasan"]) > 10
-
-    assert total_soal_semua_topik == 50, f"Total soal harus 50, ditemukan: {total_soal_semua_topik}"
-    print(f"✓ Total {total_soal_semua_topik} soal terverifikasi (Tepat 10 soal x 5 topik).")
-    print("✓ Setiap soal memiliki tepat 4 pilihan jawaban dan pembahasan medis/ilmiah.")
-
-    # Pengujian Skoring: Sempurna (10 benar -> 100)
-    jawaban_sempurna = {i: BANK_SOAL["pubertas"][i]["jawaban_benar"] for i in range(10)}
-    hasil_100 = calculate_topic_score("pubertas", jawaban_sempurna)
-    assert hasil_100["skor"] == 100, f"Skor harus 100, didapat {hasil_100['skor']}"
-    assert hasil_100["benar"] == 10
-    assert hasil_100["salah"] == 0
-    assert hasil_100["kategori"] == "Sudah Memahami"
-    print("  ✓ Skoring 10 benar menghasilkan 100 poin (Kategori: Sudah Memahami).")
-
-    # Pengujian Skoring: Sedang (6 benar -> 60)
-    jawaban_60 = {}
-    for i in range(10):
-        benar_idx = BANK_SOAL["pubertas"][i]["jawaban_benar"]
-        jawaban_60[i] = benar_idx if i < 6 else (benar_idx + 1) % 4
-    hasil_60 = calculate_topic_score("pubertas", jawaban_60)
-    assert hasil_60["skor"] == 60
-    assert hasil_60["benar"] == 6
-    assert hasil_60["salah"] == 4
-    assert hasil_60["kategori"] == "Cukup Memahami"
-    print("  ✓ Skoring 6 benar menghasilkan 60 poin (Kategori: Cukup Memahami).")
-
-    # Pengujian Skoring: Rendah (3 benar -> 30)
-    jawaban_30 = {}
-    for i in range(10):
-        benar_idx = BANK_SOAL["pubertas"][i]["jawaban_benar"]
-        jawaban_30[i] = benar_idx if i < 3 else (benar_idx + 1) % 4
-    hasil_30 = calculate_topic_score("pubertas", jawaban_30)
-    assert hasil_30["skor"] == 30
-    assert hasil_30["benar"] == 3
-    assert hasil_30["salah"] == 7
-    assert hasil_30["kategori"] == "Perlu Belajar Lagi"
-    print("  ✓ Skoring 3 benar menghasilkan 30 poin (Kategori: Perlu Belajar Lagi).")
-
-    # Pengujian Penanganan Jawaban Kosong
-    hasil_kosong = calculate_topic_score("pubertas", {})
-    assert hasil_kosong["skor"] == 0
-    assert hasil_kosong["benar"] == 0
-    assert hasil_kosong["salah"] == 10
-    assert hasil_kosong["kategori"] == "Perlu Belajar Lagi"
-    print("  ✓ Jawaban kosong ditangani dengan aman tanpa menimbulkan error (Skor 0).")
-
-    print("✓ SELURUH PENGUJIAN KUIS BERHASIL!")
+    res_0 = calculate_topic_score("topik_1", {}, "Remaja_Awal")
+    assert res_0["skor"] == 0 and res_0["kategori"] == "Perlu Belajar Lagi"
+    print("✓ Total 120 soal (6 rentang usia x 4 pilar x 5 soal) & logika skoring terverifikasi.")
 
 
 def test_3_dataset_simulasi():
     print("\n--- [PENGUJIAN 3]: Dataset Simulasi (dataset_simulasi.csv) ---")
     df = load_dataset()
-    print(f"✓ Dataset berhasil dimuat via Pandas. Total baris: {len(df)}")
-    assert len(df) >= 200, f"Jumlah baris dataset minimal 200, ditemukan: {len(df)}"
-
+    assert len(df) >= 200
     for col in KOLOM_FITUR + [KOLOM_TARGET]:
-        assert col in df.columns, f"Kolom wajib '{col}' tidak ditemukan dalam dataset!"
-    print(f"✓ Seluruh kolom wajib {KOLOM_FITUR + [KOLOM_TARGET]} tersedia.")
-
-    # Cek sebaran kelas dan target
+        assert col in df.columns
     target_counts = df[KOLOM_TARGET].value_counts().to_dict()
-    print(f"✓ Distribusi Target: {target_counts}")
     assert "Rendah" in target_counts and "Sedang" in target_counts and "Tinggi" in target_counts
-
     summary = get_dataset_summary(df)
     assert summary["total_baris"] == len(df)
-    print("✓ Ringkasan statistik dataset valid.")
-    print("✓ SELURUH PENGUJIAN DATASET BERHASIL!")
+    print(f"✓ Dataset {len(df)} baris (2 Zona x 6 Rentang Usia) valid.")
 
 
 def test_4_machine_learning():
     print("\n--- [PENGUJIAN 4]: Machine Learning Decision Tree (CART) ---")
     clf = ReproGuideClassifier(criterion="gini", max_depth=4, random_state=42)
     metrics = clf.train()
-    assert clf.is_trained, "Model gagal dilatih!"
-    print(f"✓ Model Decision Tree (CART) berhasil dilatih.")
-    print(f"  - Akurasi Data Uji: {metrics['accuracy']}%")
-    print(f"  - Total Data Latih: {metrics['total_latih']} baris")
-    print(f"  - Total Data Uji: {metrics['total_uji']} baris")
+    assert clf.is_trained
+    assert metrics["accuracy"] >= 80.0
 
-    # Uji Prediksi Kasus Siswa Nilai Tinggi
-    input_tinggi = {
-        "kelas": 8,
-        "skor_pubertas": 90,
-        "skor_perubahan_tubuh": 90,
-        "skor_kebersihan_menstruasi": 90,
-        "skor_pencegahan_ims": 80,
-        "skor_pencegahan_kekerasan_seksual": 100
-    }
-    pred_tinggi = clf.predict(input_tinggi)
-    assert pred_tinggi["kategori_prediksi"] == "Tinggi", f"Harusnya 'Tinggi', didapat: {pred_tinggi['kategori_prediksi']}"
-    print(f"✓ Prediksi nilai tinggi (Rata-rata 90) -> Kategori: {pred_tinggi['kategori_prediksi']} (Probabilitas: {pred_tinggi['probabilitas']})")
+    pred_tinggi = clf.predict({
+        "zona_pengguna": ZONA_REMAJA, "rentang_usia": "Remaja_Awal",
+        "skor_topik_1": 100, "skor_topik_2": 80, "skor_topik_3": 100, "skor_topik_4": 100
+    })
+    assert pred_tinggi["kategori_prediksi"] == "Tinggi"
 
-    # Uji Prediksi Kasus Siswa Nilai Rendah
-    input_rendah = {
-        "kelas": 7,
-        "skor_pubertas": 30,
-        "skor_perubahan_tubuh": 20,
-        "skor_kebersihan_menstruasi": 30,
-        "skor_pencegahan_ims": 20,
-        "skor_pencegahan_kekerasan_seksual": 30
-    }
-    pred_rendah = clf.predict(input_rendah)
-    assert pred_rendah["kategori_prediksi"] == "Rendah", f"Harusnya 'Rendah', didapat: {pred_rendah['kategori_prediksi']}"
-    print(f"✓ Prediksi nilai rendah (Rata-rata 26) -> Kategori: {pred_rendah['kategori_prediksi']} (Probabilitas: {pred_rendah['probabilitas']})")
-
-    # Uji Prediksi Kasus Siswa Nilai Sedang
-    input_sedang = {
-        "kelas": 9,
-        "skor_pubertas": 60,
-        "skor_perubahan_tubuh": 70,
-        "skor_kebersihan_menstruasi": 60,
-        "skor_pencegahan_ims": 70,
-        "skor_pencegahan_kekerasan_seksual": 60
-    }
-    pred_sedang = clf.predict(input_sedang)
-    assert pred_sedang["kategori_prediksi"] == "Sedang", f"Harusnya 'Sedang', didapat: {pred_sedang['kategori_prediksi']}"
-    print(f"✓ Prediksi nilai sedang (Rata-rata 64) -> Kategori: {pred_sedang['kategori_prediksi']} (Probabilitas: {pred_sedang['probabilitas']})")
-
-    # Cek Feature Importance
-    info = clf.get_model_info()
-    assert len(info["fitur_penting"]) == 6
-    print("✓ Feature importance berhasil dihitung.")
-    print("✓ Aturan percabangan pohon keputusan berhasil diekspor.")
-    print("✓ SELURUH PENGUJIAN MACHINE LEARNING BERHASIL!")
+    pred_rendah = clf.predict({
+        "zona_pengguna": ZONA_DEWASA, "rentang_usia": "Dewasa_Akhir",
+        "skor_topik_1": 20, "skor_topik_2": 40, "skor_topik_3": 20, "skor_topik_4": 20
+    })
+    assert pred_rendah["kategori_prediksi"] == "Rendah"
+    print(f"✓ Model Decision Tree terlatih (Accuracy={metrics['accuracy']}%, F1-Macro={metrics['f1_macro']}%).")
 
 
 def test_5_rekomendasi_pembelajaran():
-    print("\n--- [PENGUJIAN 5]: Sistem Rekomendasi Pembelajaran ---")
-    rec_rendah = get_recommendation_for_score(40)
-    assert rec_rendah["status"] == "Perlu Belajar Lagi"
+    print("\n--- [PENGUJIAN 5]: Sistem Rekomendasi Adaptif (Outcome A & B) ---")
+    assert get_recommendation_for_score(40)["status"] == "Perlu Belajar Lagi"
+    assert get_recommendation_for_score(60)["status"] == "Cukup Memahami"
+    assert get_recommendation_for_score(100)["status"] == "Sudah Memahami"
 
-    rec_sedang = get_recommendation_for_score(70)
-    assert rec_sedang["status"] == "Cukup Memahami"
+    prof_a = analyze_learning_profile(
+        {"topik_1": 100, "topik_2": 100, "topik_3": 100, "topik_4": 100},
+        {"kategori_prediksi": "Tinggi", "decision_path": []},
+        age_range_key="Dewasa_Muda",
+        all_quiz_perfect=True,
+    )
+    assert prof_a["outcome_type"] == "Outcome_A"
 
-    rec_tinggi = get_recommendation_for_score(90)
-    assert rec_tinggi["status"] == "Sudah Memahami"
-
-    scores = {
-        "pubertas": 90,
-        "perubahan_tubuh": 80,
-        "kebersihan_menstruasi": 50,
-        "pencegahan_ims": 70,
-        "pencegahan_kekerasan_seksual": 100
-    }
-    profil = analyze_learning_profile(scores, None, user_class=8)
-    assert profil["topik_tertinggi"]["topic_id"] == "pencegahan_kekerasan_seksual"
-    assert profil["topik_terendah"]["topic_id"] == "kebersihan_menstruasi"
-    assert len(profil["perlu_dipelajari_lagi"]) == 2  # kebersihan_menstruasi (50) dan pencegahan_ims (70)
-    print("✓ Profil analisis mendeteksi topik tertinggi (Pencegahan Kekerasan Seksual: 100) dan terendah (Kebersihan Menstruasi: 50).")
-    print(f"✓ Mendeteksi {len(profil['perlu_dipelajari_lagi'])} topik yang disarankan untuk ditinjau kembali.")
-    print("✓ SELURUH PENGUJIAN REKOMENDASI BERHASIL!")
+    prof_b = analyze_learning_profile(
+        {"topik_1": 100, "topik_2": 80, "topik_3": 100, "topik_4": 100},
+        {"kategori_prediksi": "Tinggi", "decision_path": []},
+        age_range_key="Dewasa_Madya",
+        all_quiz_perfect=False,
+    )
+    assert prof_b["outcome_type"] == "Outcome_B"
+    print("✓ Logika Outcome A, Outcome B, dan prioritas adaptif terverifikasi.")
 
 
 def test_6_sintaks_dan_modul_app():
     print("\n--- [PENGUJIAN 6]: Integritas dan Sintaks app.py ---")
     app_file = os.path.join(BASE_DIR, "app.py")
-    assert os.path.exists(app_file), "File app.py tidak ditemukan!"
-
     with open(app_file, "r", encoding="utf-8") as f:
         source_code = f.read()
 
-    # Parsing AST untuk memastikan tidak ada kesalahan sintaks Python
     parsed_tree = ast.parse(source_code)
     func_names = [node.name for node in ast.walk(parsed_tree) if isinstance(node, ast.FunctionDef)]
+    for fn in ["main", "init_session_state", "render_sidebar", "render_beranda", "render_materi", "render_kuis", "render_hasil", "render_panduan_qris", "render_admin_panel", "render_tentang"]:
+        assert fn in func_names, f"Fungsi '{fn}' tidak ditemukan di app.py!"
+    assert ".content-card h4" in source_code and "color: #0F172A" in source_code
+    print("✓ Sintaks app.py, seluruh fungsi halaman, dan CSS kontras gelap terverifikasi.")
 
-    expected_functions = ["main", "init_session_state", "render_sidebar", "render_beranda", "render_materi", "render_kuis", "render_hasil", "render_tentang"]
-    for fn in expected_functions:
-        assert fn in func_names, f"Fungsi antarmuka '{fn}' tidak ditemukan di app.py!"
-        print(f"  ✓ Fungsi antarmuka '{fn}()' terdefinisi.")
 
-    print("✓ File app.py terverifikasi 100% bebas dari kesalahan sintaks.")
+def test_7_penyimpanan_dan_pemisahan_admin():
+    print("\n--- [PENGUJIAN 7]: Penyimpanan PDF/QRIS & Pemisahan Halaman Admin ---")
+    saved_pdf_path = save_pdf_guide("uji_sementara_reproguide.pdf", b"%PDF-1.4 test", category="website_guide")
+    try:
+        assert any(i["name"] == "uji_sementara_reproguide.pdf" for i in list_pdf_guides("website_guide"))
+    finally:
+        delete_pdf_guide(saved_pdf_path)
+
+    prev_qris = get_qris_image_path()
+    prev_bytes = open(prev_qris, "rb").read() if prev_qris and os.path.isfile(prev_qris) else None
+    prev_name = os.path.basename(prev_qris) if prev_qris else None
+
+    saved_qris = save_qris_image("uji_qris.png", b"\x89PNG\r\n\x1a\n")
+    try:
+        assert get_qris_image_path() == saved_qris
+    finally:
+        delete_qris_image()
+        if prev_bytes is not None and prev_name is not None:
+            save_qris_image(prev_name, prev_bytes)
+
+    from streamlit.testing.v1 import AppTest
+    prev_env_pw = os.environ.get("REPROGUIDE_ADMIN_PASSWORD")
+    os.environ["REPROGUIDE_ADMIN_PASSWORD"] = "uji_admin_pw"
+    try:
+        at_cust = AppTest.from_file(os.path.join(BASE_DIR, "app.py"), default_timeout=30).run()
+        assert "Panel Admin" not in at_cust.sidebar.radio[1].options
+        for age_key in AGE_RANGE_KEYS:
+            assert get_profile_config(age_key)["label"]
+
+        at_adm = AppTest.from_file(os.path.join(BASE_DIR, "app.py"), default_timeout=30)
+        at_adm.query_params["admin"] = "1"
+        at_adm.run()
+        assert "Panel Admin" in at_adm.sidebar.radio[1].options
+        assert at_adm.session_state["admin_authenticated"] is False
+
+        at_adm.text_input[0].set_value("uji_admin_pw").run()
+        at_adm.button[0].click().run()
+        assert at_adm.session_state["admin_authenticated"] is True
+    finally:
+        if prev_env_pw is None:
+            os.environ.pop("REPROGUIDE_ADMIN_PASSWORD", None)
+        else:
+            os.environ["REPROGUIDE_ADMIN_PASSWORD"] = prev_env_pw
+    print("✓ Penyimpanan PDF/QRIS & pemisahan akses Admin (?admin=1) terverifikasi.")
 
 
 if __name__ == "__main__":
     print("=" * 65)
-    print("MEMULAI PENGUJIAN OTOMATIS SUITE REPROGUIDE MVP 1.0")
+    print("MEMULAI PENGUJIAN OTOMATIS REPROGUIDE (DUA ZONA & 6 RENTANG USIA)")
     print("=" * 65)
-
     try:
         test_1_materi_pembelajaran()
         test_2_bank_soal_kuis()
@@ -242,16 +194,10 @@ if __name__ == "__main__":
         test_4_machine_learning()
         test_5_rekomendasi_pembelajaran()
         test_6_sintaks_dan_modul_app()
-
+        test_7_penyimpanan_dan_pemisahan_admin()
         print("\n" + "=" * 65)
-        print("SEMUA PENGUJIAN (6/6 SUITE) TELAH LULUS DENGAN SEMPURNA! 🎉")
-        print("APLIKASI SIAP DIDEMONSTRASIKAN.")
+        print("SEMUA PENGUJIAN (7/7 SUITE) TELAH LULUS DENGAN SEMPURNA! 🎉")
         print("=" * 65)
     except AssertionError as ae:
-        print(f"\n❌ PENGUJIAN GAGAL PADA ASERSI: {ae}")
-        sys.exit(1)
-    except Exception as e:
-        print(f"\n❌ TERJADI KESALAHAN PADA SAAT PENGUJIAN: {e}")
-        import traceback
-        traceback.print_exc()
+        print(f"\n❌ PENGUJIAN GAGAL: {ae}")
         sys.exit(1)

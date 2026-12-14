@@ -246,23 +246,38 @@ def audit_8_rekomendasi_adaptif():
 
 
 def audit_9_navigasi_aplikasi():
-    fitur = "9. Fungsionalitas Seluruh Navigasi Menu"
-    ekspektasi = "Menu navigasi (Beranda, Materi, Kuis, Hasil, Tentang) dan tombol perpindahan halaman berfungsi"
+    fitur = "9. Fungsionalitas Seluruh Navigasi Menu & Profil"
+    ekspektasi = "Menu navigasi (6 halaman termasuk Panduan PDF & QRIS) serta seluruh profil (Kelas 7-9 & Pendidik/Umum) berfungsi tanpa error"
     app_path = os.path.join(BASE_DIR, "app.py")
     at = AppTest.from_file(app_path, default_timeout=30).run()
 
     nav_radio = at.sidebar.radio[0]
     available_pages = nav_radio.options
-    expected_pages = ["Beranda", "Materi Pembelajaran", "Kuis", "Hasil Pembelajaran", "Tentang ReproGuide"]
+    expected_pages = [
+        "Beranda",
+        "Materi Pembelajaran",
+        "Kuis",
+        "Hasil Pembelajaran",
+        "Panduan PDF & QRIS",
+        "Tentang ReproGuide",
+    ]
     assert available_pages == expected_pages, f"Pilihan navigasi tidak cocok: {available_pages}"
+    assert "Panel Admin" not in available_pages, "Panel Admin tidak boleh tampil pada navigasi pelanggan normal!"
+
+    profil_select = at.sidebar.selectbox[0]
+    assert "Pendidik / Orang Tua / Umum" in profil_select.options, "Profil Pendidik / Orang Tua / Umum tidak tersedia!"
+    profil_select.set_value("Pendidik / Orang Tua / Umum")
+    at.run()
+    assert len(at.exception) == 0, f"Exception saat mengganti profil: {[e.value for e in at.exception]}"
 
     visited = []
     for page_name in expected_pages:
         nav_radio.set_value(page_name)
         at.run()
+        assert len(at.exception) == 0, f"Exception pada halaman {page_name}: {[e.value for e in at.exception]}"
         visited.append(page_name)
 
-    aktual = f"Navigasi 5 halaman utama terverifikasi berhasil dikunjungi: {', '.join(visited)}. Tidak ada error saat pergantian state."
+    aktual = f"Navigasi {len(visited)} halaman & profil Pendidik/Umum terverifikasi berhasil dikunjungi: {', '.join(visited)}."
     record(fitur, ekspektasi, aktual, "LOLOS")
 
 

@@ -9,3 +9,5 @@ venv/
 .streamlit/secrets.toml
 .DS_Store
 Thumbs.db
+assets/bukti_bayar/*
+!assets/bukti_bayar/.gitkeep

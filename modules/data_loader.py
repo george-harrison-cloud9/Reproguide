@@ -1,23 +1,27 @@
 """
 Modul Pemuat Data ReproGuide
 Bertanggung jawab membaca, memvalidasi, dan menyediakan statistik ringkasan
-dari dataset simulasi (dataset_simulasi.csv).
+dari dataset simulasi Dua Zona & 6 Rentang Usia (dataset_simulasi.csv).
 """
 
 import os
 import pandas as pd
 
-KOLOM_FITUR = [
-    "kelas",
-    "skor_pubertas",
-    "skor_perubahan_tubuh",
-    "skor_kebersihan_menstruasi",
-    "skor_pencegahan_ims",
-    "skor_pencegahan_kekerasan_seksual"
+KOLOM_FITUR_KATEGORIKAL = [
+    "zona_pengguna",
+    "rentang_usia",
 ]
 
-KOLOM_TARGET = "kategori_pemahaman"
+KOLOM_FITUR_NUMERIK = [
+    "skor_topik_1",
+    "skor_topik_2",
+    "skor_topik_3",
+    "skor_topik_4",
+    "skor_rata_rata",
+]
 
+KOLOM_FITUR = KOLOM_FITUR_KATEGORIKAL + KOLOM_FITUR_NUMERIK
+KOLOM_TARGET = "tingkat_pengetahuan"
 KOLOM_WAJIB = KOLOM_FITUR + [KOLOM_TARGET]
 
 
@@ -30,7 +34,7 @@ def get_default_dataset_path():
 def load_dataset(file_path=None):
     """
     Membaca dataset simulasi menggunakan Pandas.
-    Mengembalikan DataFrame jika valid, atau None jika gagal.
+    Mengembalikan DataFrame jika valid.
     """
     if file_path is None:
         file_path = get_default_dataset_path()
@@ -43,14 +47,12 @@ def load_dataset(file_path=None):
 
     df = pd.read_csv(file_path)
 
-    # Validasi kelengkapan kolom
     missing_cols = [col for col in KOLOM_WAJIB if col not in df.columns]
     if missing_cols:
         raise ValueError(
             f"Dataset tidak memiliki kolom wajib berikut: {', '.join(missing_cols)}"
         )
 
-    # Validasi jumlah baris minimal (200 baris)
     if len(df) < 200:
         raise ValueError(
             f"Dataset hanya memiliki {len(df)} baris. "
@@ -61,29 +63,29 @@ def load_dataset(file_path=None):
 
 
 def get_dataset_summary(df):
-    """
-    Menghasilkan ringkasan statistik dataset simulasi untuk kebutuhan eksplorasi.
-    """
+    """Menghasilkan ringkasan statistik dataset simulasi Dua Zona & 6 Rentang Usia."""
     total_baris = len(df)
     distribusi_kategori = df[KOLOM_TARGET].value_counts().to_dict()
-    distribusi_kelas = df["kelas"].value_counts().sort_index().to_dict()
+    distribusi_zona = df["zona_pengguna"].value_counts().to_dict()
+    distribusi_usia = df["rentang_usia"].value_counts().to_dict()
 
     rata_rata_skor = {
-        "Pubertas": round(df["skor_pubertas"].mean(), 1),
-        "Perubahan Tubuh": round(df["skor_perubahan_tubuh"].mean(), 1),
-        "Kebersihan Menstruasi": round(df["skor_kebersihan_menstruasi"].mean(), 1),
-        "Pencegahan IMS": round(df["skor_pencegahan_ims"].mean(), 1),
-        "Pencegahan Kekerasan Seksual": round(df["skor_pencegahan_kekerasan_seksual"].mean(), 1),
+        "Pilar Topik 1": round(df["skor_topik_1"].mean(), 1),
+        "Pilar Topik 2": round(df["skor_topik_2"].mean(), 1),
+        "Pilar Topik 3": round(df["skor_topik_3"].mean(), 1),
+        "Pilar Topik 4": round(df["skor_topik_4"].mean(), 1),
+        "Skor Rata-rata": round(df["skor_rata_rata"].mean(), 1),
     }
 
     return {
         "total_baris": total_baris,
         "distribusi_kategori": distribusi_kategori,
-        "distribusi_kelas": distribusi_kelas,
+        "distribusi_zona": distribusi_zona,
+        "distribusi_usia": distribusi_usia,
         "rata_rata_skor": rata_rata_skor,
         "deskripsi": (
-            "Dataset ini berisi data simulasi sintetis siswa SMP (Kelas 7, 8, dan 9) "
-            "yang dibuat khusus untuk melatih model Decision Tree ReproGuide MVP 1.0. "
-            "Data ini tidak menggunakan data pribadi siswa sungguhan dan tidak memiliki akurasi klinis."
-        )
+            "Dataset simulasi sintetis Dua Zona (Zona Remaja & Zona Dewasa) yang mencakup 6 rentang usia "
+            "(Remaja Awal hingga Dewasa Akhir/Lanjut Usia) dengan 4 pilar skor kuis diagnostik dan "
+            "atribut turunan skor rata-rata untuk pelatihan model Decision Tree."
+        ),
     }
