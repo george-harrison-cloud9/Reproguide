@@ -5,8 +5,10 @@ storage PDF/QRIS, pemisahan admin, serta integritas kode aplikasi.
 """
 
 import ast
+import json
 import os
 import sys
+import tempfile
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
@@ -25,6 +27,11 @@ from modules.storage import (
     get_qris_image_path,
     save_qris_image,
     delete_qris_image,
+    seed_demo_accounts,
+    load_users,
+    register_user,
+    authenticate_user,
+    save_user_quiz_score,
 )
 
 
@@ -131,7 +138,7 @@ def test_6_sintaks_dan_modul_app():
 
     parsed_tree = ast.parse(source_code)
     func_names = [node.name for node in ast.walk(parsed_tree) if isinstance(node, ast.FunctionDef)]
-    for fn in ["main", "init_session_state", "render_sidebar", "render_beranda", "render_materi", "render_kuis", "render_hasil", "render_panduan_qris", "render_admin_panel", "render_tentang"]:
+    for fn in ["main", "init_session_state", "render_sidebar", "render_auth_page", "render_beranda", "render_materi", "render_kuis", "render_hasil", "render_panduan_qris", "render_admin_panel", "render_tentang"]:
         assert fn in func_names, f"Fungsi '{fn}' tidak ditemukan di app.py!"
     assert ".content-card h4" in source_code and "color: #0F172A" in source_code
     print("✓ Sintaks app.py, seluruh fungsi halaman, dan CSS kontras gelap terverifikasi.")
@@ -162,7 +169,8 @@ def test_7_penyimpanan_dan_pemisahan_admin():
     os.environ["REPROGUIDE_ADMIN_PASSWORD"] = "uji_admin_pw"
     try:
         at_cust = AppTest.from_file(os.path.join(BASE_DIR, "app.py"), default_timeout=30).run()
-        assert "Panel Admin" not in at_cust.sidebar.radio[1].options
+        assert at_cust.session_state["user_authenticated"] is False
+        assert len(at_cust.sidebar.radio) == 0, "Sidebar utama tidak boleh tampil sebelum login!"
         for age_key in AGE_RANGE_KEYS:
             assert get_profile_config(age_key)["label"]
 
@@ -183,6 +191,110 @@ def test_7_penyimpanan_dan_pemisahan_admin():
     print("✓ Penyimpanan PDF/QRIS & pemisahan akses Admin (?admin=1) terverifikasi.")
 
 
+def test_8_sistem_akun_pengguna():
+    print("\n--- [PENGUJIAN 8]: Sistem Akun Pengguna (Seed, Validasi, Hash, Kuis, & AppTest) ---")
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_users = os.path.join(tmp_dir, "users.json")
+
+        # 1. Seed demo accounts & cek tidak ada plain text password
+        seeded = seed_demo_accounts(users_file=tmp_users)
+        assert len(seeded) == 2
+        emails = {u["email"] for u in seeded}
+        assert "johndoe@reproguide.id" in emails
+        assert "janedoe@reproguide.id" in emails
+
+        with open(tmp_users, "r", encoding="utf-8") as f:
+            raw_json = json.load(f)
+        for rec in raw_json:
+            assert "password" not in rec
+            assert len(rec["password_hash"]) == 64
+            assert len(rec["salt"]) == 32
+
+        # 2. Validasi input dummy/lemah harus ditolak
+        bad_cases = [
+            ("ASDF", "johndoe@reproguide.id", "ReproPass#2026", "ReproPass#2026"),
+            ("Ab", "budi.santoso@email.com", "ReproPass#2026", "ReproPass#2026"),
+            ("Budi Santoso", "user@gmail.com", "ReproPass#2026", "ReproPass#2026"),
+            ("Budi Santoso", "test@test.com", "ReproPass#2026", "ReproPass#2026"),
+            ("Budi Santoso", "budi.santoso@email.com", "123456", "123456"),
+            ("Budi Santoso", "budi.santoso@email.com", "ReproBudi#2026", "TidakCocok#2026"),
+        ]
+        for nm, em, pw, cpw in bad_cases:
+            raised = False
+            try:
+                register_user(nm, em, pw, ZONA_REMAJA, "Remaja_Awal", confirm_password=cpw, users_file=tmp_users)
+            except ValueError:
+                raised = True
+            assert raised, f"Seharusnya gagal validasi untuk ({nm}, {em})"
+
+        # 3. Register -> Authenticate -> Save quiz score -> Re-authenticate
+        reg = register_user(
+            "Melati Hutabarat",
+            "Melati.Hutabarat@email.com",
+            "ReproMelati#2026",
+            ZONA_DEWASA,
+            "Dewasa_Muda",
+            confirm_password="ReproMelati#2026",
+            users_file=tmp_users,
+        )
+        assert reg["email"] == "melati.hutabarat@email.com"
+        assert reg["user_id"] == "USR-003"
+
+        # Duplikat email ditolak
+        dup_raised = False
+        try:
+            register_user("Melati Lain", "melati.hutabarat@email.com", "ReproMelati#2026", ZONA_DEWASA, "Dewasa_Muda", confirm_password="ReproMelati#2026", users_file=tmp_users)
+        except ValueError:
+            dup_raised = True
+        assert dup_raised
+
+        assert authenticate_user("melati.hutabarat@email.com", "SalahSandi#2026", users_file=tmp_users) is None
+        authed = authenticate_user("melati.hutabarat@email.com", "ReproMelati#2026", users_file=tmp_users)
+        assert authed is not None and authed["nama_lengkap"] == "Melati Hutabarat"
+
+        updated = save_user_quiz_score(
+            user_identifier=authed["user_id"],
+            age_range_key="Dewasa_Muda",
+            topic_id="topik_1",
+            skor=80,
+            detail_hasil={"benar": 4, "total": 5, "kategori": "Sudah Memahami"},
+            all_scores_for_age={"topik_1": 80, "topik_2": 0, "topik_3": 0, "topik_4": 0},
+            submitted_for_age={"topik_1": True, "topik_2": False, "topik_3": False, "topik_4": False},
+            answers_for_topic={0: 0, 1: 0, 2: 0, 3: 0, 4: 1},
+            users_file=tmp_users,
+        )
+        assert updated is not None
+        re_authed = authenticate_user("melati.hutabarat@email.com", "ReproMelati#2026", users_file=tmp_users)
+        assert re_authed["riwayat_kuis"]["Dewasa_Muda"]["skor_per_topik"]["topik_1"] == 80
+        assert re_authed["riwayat_kuis"]["Dewasa_Muda"]["jawaban_per_topik"]["topik_1"]["0"] == 0
+        assert len(load_users(users_file=tmp_users)) == 3
+
+    # 4. Uji AppTest alur Login -> Auto profil -> Pre-fill QRIS -> Logout
+    from streamlit.testing.v1 import AppTest
+    at = AppTest.from_file(os.path.join(BASE_DIR, "app.py"), default_timeout=30).run()
+    assert at.session_state["user_authenticated"] is False
+
+    at.text_input[0].set_value("johndoe@reproguide.id").run()
+    at.text_input[1].set_value("ReproJohn#2026").run()
+    at.button[0].click().run()
+    assert at.session_state["user_authenticated"] is True
+    assert at.session_state["selected_zona"] == ZONA_DEWASA
+    assert at.session_state["selected_age_range"] == "Dewasa_Madya"
+    assert at.session_state["current_user"]["nama_lengkap"] == "John Doe"
+
+    # Cek pre-fill di Panduan PDF & QRIS
+    at.sidebar.radio[1].set_value("Panduan PDF & QRIS").run()
+    assert at.text_input[0].value == "John Doe"
+    assert "Dewasa Madya" in at.selectbox[0].value
+
+    # Cek Logout
+    logout_btn = [b for b in at.sidebar.button if "Logout" in b.label][0]
+    logout_btn.click().run()
+    assert at.session_state["user_authenticated"] is False
+    assert at.session_state["current_user"] is None
+    print("✓ Sistem akun pengguna (seed, validasi, PBKDF2, riwayat kuis, & AppTest login/logout) terverifikasi.")
+
+
 if __name__ == "__main__":
     print("=" * 65)
     print("MEMULAI PENGUJIAN OTOMATIS REPROGUIDE (DUA ZONA & 6 RENTANG USIA)")
@@ -195,8 +307,9 @@ if __name__ == "__main__":
         test_5_rekomendasi_pembelajaran()
         test_6_sintaks_dan_modul_app()
         test_7_penyimpanan_dan_pemisahan_admin()
+        test_8_sistem_akun_pengguna()
         print("\n" + "=" * 65)
-        print("SEMUA PENGUJIAN (7/7 SUITE) TELAH LULUS DENGAN SEMPURNA! 🎉")
+        print("SEMUA PENGUJIAN (8/8 SUITE) TELAH LULUS DENGAN SEMPURNA! 🎉")
         print("=" * 65)
     except AssertionError as ae:
         print(f"\n❌ PENGUJIAN GAGAL: {ae}")

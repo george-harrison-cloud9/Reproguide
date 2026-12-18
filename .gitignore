@@ -11,3 +11,5 @@ venv/
 Thumbs.db
 assets/bukti_bayar/*
 !assets/bukti_bayar/.gitkeep
+assets/users/*
+!assets/users/.gitkeep

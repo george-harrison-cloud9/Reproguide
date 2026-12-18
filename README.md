@@ -187,6 +187,19 @@ Setelah perintah dijalankan, Streamlit akan otomatis membuka aplikasi di peramba
 
 ---
 
+## 🔐 Sistem Akun Pengguna & Kredensial Demo
+
+Aplikasi menyimpan akun pengguna lokal di `assets/users/users.json` dengan kata sandi yang di-hash menggunakan **PBKDF2-HMAC-SHA256 + salt** serta menyimpan riwayat skor kuis per rentang usia. Ketika `users.json` masih kosong, sistem otomatis mengisi dua akun demo berikut:
+
+| Nama Lengkap | Email | Zona & Rentang Usia Default | Kata Sandi |
+| :--- | :--- | :--- | :--- |
+| **Ratu Simanjuntak** | `ratu.simanjuntak@reproguide.id` | Dewasa — Dewasa Madya (40–59 tahun) | `ReproRatu#2026` |
+| **Yose Siagian** | `yose.siagian@reproguide.id` | Remaja — Remaja Akhir (18–21 tahun) | `ReproYose#2026` |
+
+> **Catatan Panel Admin:** Akses pengelolaan PDF Guide & QRIS tetap terpisah di rute `?admin=1` dan dilindungi kata sandi dari `.streamlit/secrets.toml` / `REPROGUIDE_ADMIN_PASSWORD`.
+
+---
+
 ## 🛡️ Batasan Pengembangan MVP 1.0
 
 Sebagai rilis versi pertama (*Minimum Viable Product* 1.0), batasan lingkup berikut berlaku:

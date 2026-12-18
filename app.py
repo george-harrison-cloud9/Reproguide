@@ -39,6 +39,8 @@ from modules.storage import (
     WEBSITE_GUIDE_DIR,
     EGUIDE_MATERI_DIR,
     QRIS_DIR,
+    DEMO_ACCOUNTS_SPEC,
+    EMAIL_REGEX,
     list_pdf_guides,
     save_pdf_guide,
     delete_pdf_guide,
@@ -50,6 +52,11 @@ from modules.storage import (
     save_payment_submission,
     load_payment_submissions,
     clear_payment_submissions,
+    register_user,
+    authenticate_user,
+    load_users,
+    save_user_quiz_score,
+    seed_demo_accounts,
 )
 
 
@@ -301,8 +308,86 @@ def get_configured_admin_password():
 # ==============================================================================
 # INISIALISASI SESSION STATE
 # ==============================================================================
+def _reset_quiz_session_state():
+    """Mengatur ulang seluruh progres dan skor kuis dalam sesi saat ini."""
+    st.session_state["quiz_answers_by_age"] = {
+        age: {t: {} for t in TOPIC_KEYS} for age in AGE_RANGE_KEYS
+    }
+    st.session_state["quiz_current_q_by_age"] = {
+        age: {t: 0 for t in TOPIC_KEYS} for age in AGE_RANGE_KEYS
+    }
+    st.session_state["quiz_scores_by_age"] = {
+        age: {t: 0 for t in TOPIC_KEYS} for age in AGE_RANGE_KEYS
+    }
+    st.session_state["quiz_submitted_by_age"] = {
+        age: {t: False for t in TOPIC_KEYS} for age in AGE_RANGE_KEYS
+    }
+
+
+def _apply_authenticated_user(user_dict):
+    """Menerapkan profil akun yang berhasil login beserta riwayat kuis tersimpannya."""
+    st.session_state["user_authenticated"] = True
+    st.session_state["current_user"] = user_dict
+
+    zona_default = user_dict.get("zona_default", ZONA_REMAJA)
+    if zona_default not in ZONA_LIST:
+        zona_default = ZONA_REMAJA
+    age_default = user_dict.get("rentang_usia_default", "Remaja_Awal")
+    if age_default not in AGE_RANGE_KEYS:
+        age_default = get_age_ranges_by_zona(zona_default)[0]
+
+    _select_zone_and_age(zona_default, age_default)
+    _reset_quiz_session_state()
+
+    riwayat_kuis = user_dict.get("riwayat_kuis", {})
+    if isinstance(riwayat_kuis, dict):
+        for age_key, age_entry in riwayat_kuis.items():
+            if age_key in AGE_RANGE_KEYS and isinstance(age_entry, dict):
+                skor_map = age_entry.get("skor_per_topik", {})
+                sub_map = age_entry.get("submitted_topics", {})
+                jawaban_map = age_entry.get("jawaban_per_topik", {})
+                for t in TOPIC_KEYS:
+                    if t in skor_map:
+                        st.session_state["quiz_scores_by_age"][age_key][t] = int(skor_map[t])
+                    if t in sub_map:
+                        st.session_state["quiz_submitted_by_age"][age_key][t] = bool(sub_map[t])
+                    if isinstance(jawaban_map, dict) and isinstance(jawaban_map.get(t), dict):
+                        st.session_state["quiz_answers_by_age"][age_key][t] = {
+                            int(q_idx): int(ans_idx) for q_idx, ans_idx in jawaban_map[t].items()
+                        }
+
+    st.session_state["nav_page"] = "Beranda"
+
+
+def _logout_user():
+    """Mengakhiri sesi pengguna dan membersihkan data sesi aktif."""
+    st.session_state["user_authenticated"] = False
+    st.session_state["current_user"] = None
+    st.session_state["auth_mode"] = "Login"
+    st.session_state["nav_page"] = "Beranda"
+    st.session_state["large_text_mode"] = False
+    _select_zone_and_age(ZONA_REMAJA, "Remaja_Awal")
+    _reset_quiz_session_state()
+
+
 def init_session_state():
     """Menginisialisasi seluruh variabel session state untuk 2 Zona dan 6 Rentang Usia."""
+    if "users_seeded" not in st.session_state:
+        seed_demo_accounts()
+        st.session_state["users_seeded"] = True
+
+    if "user_authenticated" not in st.session_state:
+        st.session_state["user_authenticated"] = False
+
+    if "current_user" not in st.session_state:
+        st.session_state["current_user"] = None
+
+    if "auth_mode" not in st.session_state or st.session_state["auth_mode"] not in ("Login", "Daftar"):
+        st.session_state["auth_mode"] = "Login"
+
+    if "auth_flash_message" not in st.session_state:
+        st.session_state["auth_flash_message"] = ""
+
     if "nav_page" not in st.session_state:
         st.session_state["nav_page"] = "Beranda"
 
@@ -323,21 +408,7 @@ def init_session_state():
 
     # State kuis disimpan terpisah per rentang usia agar progres tidak tercampur
     if "quiz_answers_by_age" not in st.session_state:
-        st.session_state["quiz_answers_by_age"] = {
-            age: {t: {} for t in TOPIC_KEYS} for age in AGE_RANGE_KEYS
-        }
-    if "quiz_current_q_by_age" not in st.session_state:
-        st.session_state["quiz_current_q_by_age"] = {
-            age: {t: 0 for t in TOPIC_KEYS} for age in AGE_RANGE_KEYS
-        }
-    if "quiz_scores_by_age" not in st.session_state:
-        st.session_state["quiz_scores_by_age"] = {
-            age: {t: 0 for t in TOPIC_KEYS} for age in AGE_RANGE_KEYS
-        }
-    if "quiz_submitted_by_age" not in st.session_state:
-        st.session_state["quiz_submitted_by_age"] = {
-            age: {t: False for t in TOPIC_KEYS} for age in AGE_RANGE_KEYS
-        }
+        _reset_quiz_session_state()
 
     if "admin_authenticated" not in st.session_state:
         st.session_state["admin_authenticated"] = False
@@ -386,6 +457,15 @@ def render_sidebar():
         st.markdown("### **ReproGuide**")
         st.caption("Platform Edukasi Kesehatan Reproduksi Dua Zona (Remaja & Dewasa)")
         st.markdown("---")
+
+        if st.session_state.get("user_authenticated") and st.session_state.get("current_user"):
+            u = st.session_state["current_user"]
+            st.markdown(f"**👋 {u['nama_lengkap']}**")
+            st.caption(f"📧 {u['email']}")
+            if st.button("🚪 Keluar (Logout)", key="btn_user_logout", use_container_width=True):
+                _logout_user()
+                st.rerun()
+            st.markdown("---")
 
         # Pemilih Zona & Rentang Usia
         st.markdown("##### 👤 Zona & Rentang Usia")
@@ -741,7 +821,22 @@ def render_kuis():
     st.markdown("---")
 
     if is_submitted:
-        hasil = calculate_topic_score(topic_id, answers_map, age_key)
+        if answers_map:
+            hasil = calculate_topic_score(topic_id, answers_map, age_key)
+        else:
+            skor_tersimpan = int(st.session_state["quiz_scores_by_age"][age_key].get(topic_id, 0))
+            kategori_tersimpan = (
+                "Perlu Belajar Lagi" if skor_tersimpan <= 50 else "Cukup Memahami" if skor_tersimpan <= 75 else "Sudah Memahami"
+            )
+            hasil = {
+                "skor": skor_tersimpan,
+                "benar": skor_tersimpan // 20,
+                "salah": max(0, total_soal - (skor_tersimpan // 20)),
+                "total": total_soal,
+                "kategori": kategori_tersimpan,
+                "detail": [],
+            }
+
         st.markdown(f"### 🎉 Hasil Kuis: {profil_cfg['topik_titles'].get(topic_id, topic_id)}")
 
         c1, c2, c3, c4 = st.columns(4)
@@ -757,17 +852,20 @@ def render_kuis():
         rec = get_recommendation_for_score(hasil["skor"])
         st.info(f"💡 **Saran Belajar ({rec['prioritas']}):** {rec['pesan']}")
 
-        st.markdown("#### 📖 Pembahasan Lengkap Setiap Soal")
-        for idx, d in enumerate(hasil["detail"]):
-            status_simbol = "✅ Benar" if d["is_correct"] else "❌ Kurang Tepat"
-            with st.expander(f"Soal {idx+1}: {d['pertanyaan'][:70]}... — ({status_simbol})", expanded=(not d["is_correct"])):
-                st.markdown(f"**Pertanyaan:** {d['pertanyaan']}")
-                j_idx = d["jawaban_pengguna"]
-                j_txt = d["pilihan"][j_idx] if j_idx is not None else "Tidak dijawab"
-                b_txt = d["pilihan"][d["jawaban_benar"]]
-                st.write(f"👉 **Jawaban Anda:** {j_txt}")
-                st.write(f"🎯 **Jawaban Benar:** {b_txt}")
-                st.markdown(f"💡 **Penjelasan:** {d['penjelasan']}")
+        if hasil["detail"]:
+            st.markdown("#### 📖 Pembahasan Lengkap Setiap Soal")
+            for idx, d in enumerate(hasil["detail"]):
+                status_simbol = "✅ Benar" if d["is_correct"] else "❌ Kurang Tepat"
+                with st.expander(f"Soal {idx+1}: {d['pertanyaan'][:70]}... — ({status_simbol})", expanded=(not d["is_correct"])):
+                    st.markdown(f"**Pertanyaan:** {d['pertanyaan']}")
+                    j_idx = d["jawaban_pengguna"]
+                    j_txt = d["pilihan"][j_idx] if j_idx is not None else "Tidak dijawab"
+                    b_txt = d["pilihan"][d["jawaban_benar"]]
+                    st.write(f"👉 **Jawaban Anda:** {j_txt}")
+                    st.write(f"🎯 **Jawaban Benar:** {b_txt}")
+                    st.markdown(f"💡 **Penjelasan:** {d['penjelasan']}")
+        else:
+            st.caption("Skor tersimpan dari simulasi atau sesi sebelumnya. Tekan 'Ulangi Kuis Pilar Ini' untuk mengerjakan ulang per soal.")
 
         st.markdown("---")
         col_act1, col_act2 = st.columns(2)
@@ -830,9 +928,25 @@ def render_kuis():
                 if st.session_state["quiz_answers_by_age"][age_key][topic_id].get(curr_q_idx) is None:
                     st.warning("⚠️ Silakan pilih salah satu jawaban terlebih dahulu!")
                 else:
-                    hasil = calculate_topic_score(topic_id, st.session_state["quiz_answers_by_age"][age_key][topic_id], age_key)
+                    topic_answers = st.session_state["quiz_answers_by_age"][age_key][topic_id]
+                    hasil = calculate_topic_score(topic_id, topic_answers, age_key)
                     st.session_state["quiz_scores_by_age"][age_key][topic_id] = hasil["skor"]
                     st.session_state["quiz_submitted_by_age"][age_key][topic_id] = True
+
+                    if st.session_state.get("user_authenticated") and st.session_state.get("current_user"):
+                        updated_user = save_user_quiz_score(
+                            user_identifier=st.session_state["current_user"]["user_id"],
+                            age_range_key=age_key,
+                            topic_id=topic_id,
+                            skor=hasil["skor"],
+                            detail_hasil=hasil,
+                            all_scores_for_age=st.session_state["quiz_scores_by_age"][age_key],
+                            submitted_for_age=st.session_state["quiz_submitted_by_age"][age_key],
+                            answers_for_topic=topic_answers,
+                        )
+                        if updated_user:
+                            st.session_state["current_user"] = updated_user
+
                     st.success("Jawaban berhasil dikirim! Menampilkan pembahasan...")
                     st.rerun()
 
@@ -1195,11 +1309,27 @@ def render_panduan_qris():
         </div>
         """, unsafe_allow_html=True)
 
-        with st.form("form_konfirmasi_qris", clear_on_submit=True):
-            nama_pembeli = st.text_input("Nama Pembeli / Inisial *", placeholder="Contoh: Rina / CUST-06")
+        active_user = st.session_state.get("current_user") if st.session_state.get("user_authenticated") else None
+        prefill_nama = active_user.get("nama_lengkap", "") if isinstance(active_user, dict) else ""
+        default_age_key = (
+            active_user.get("rentang_usia_default", st.session_state["selected_age_range"])
+            if isinstance(active_user, dict)
+            else st.session_state["selected_age_range"]
+        )
+        if default_age_key not in AGE_RANGE_KEYS:
+            default_age_key = st.session_state["selected_age_range"]
+        default_age_idx = AGE_RANGE_KEYS.index(default_age_key)
+
+        with st.form("form_konfirmasi_qris", clear_on_submit=False):
+            nama_pembeli = st.text_input(
+                "Nama Pembeli / Inisial *",
+                value=prefill_nama,
+                placeholder="Contoh: John Doe",
+            )
             profil_pembeli = st.selectbox(
                 "Kategori Rentang Usia *",
                 options=[format_age_range_label(k) for k in AGE_RANGE_KEYS],
+                index=default_age_idx,
             )
             jenis_paket = st.radio(
                 "Pilihan Tarif Pembayaran *",
@@ -1465,6 +1595,152 @@ def render_tentang():
 
 
 # ==============================================================================
+# HALAMAN AUTENTIKASI PENGGUNA (MASUK / DAFTAR AKUN)
+# ==============================================================================
+def render_auth_page():
+    """Menampilkan halaman Masuk / Daftar Akun ReproGuide bagi pengguna yang belum login."""
+    st.markdown("""
+    <div class="hero-card">
+        <div class="hero-title">🩺 Selamat Datang di ReproGuide</div>
+        <div class="hero-subtitle">
+            Platform Edukasi Kesehatan Reproduksi Dua Zona (Zona Remaja &amp; Zona Dewasa) Berbasis Decision Tree.<br>
+            Masuk atau daftarkan akun Anda agar profil rentang usia dan riwayat hasil kuis tersimpan otomatis.
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    _, col_center, _ = st.columns([1, 2.2, 1])
+    with col_center:
+        flash_msg = st.session_state.get("auth_flash_message", "")
+        if flash_msg:
+            st.success(flash_msg)
+            st.session_state["auth_flash_message"] = ""
+
+        auth_options = ["Login", "Daftar"]
+        current_mode = st.session_state.get("auth_mode", "Login")
+        if current_mode not in auth_options:
+            current_mode = "Login"
+
+        selected_mode = st.radio(
+            "Pilih Mode Akun:",
+            options=auth_options,
+            index=auth_options.index(current_mode),
+            format_func=lambda m: "🔐 Masuk (Login)" if m == "Login" else "📝 Daftar Akun Baru (Register)",
+            horizontal=True,
+            label_visibility="collapsed",
+        )
+        if selected_mode != st.session_state["auth_mode"]:
+            st.session_state["auth_mode"] = selected_mode
+            st.rerun()
+
+        if st.session_state["auth_mode"] == "Login":
+            st.markdown("""
+            <div class="content-card">
+                <h4 style="margin-top: 0; margin-bottom: 0.3rem;">🔐 Masuk ke Akun ReproGuide</h4>
+                <p style="font-size: 0.92rem; color: #475569; margin-bottom: 0;">
+                    Gunakan email dan kata sandi yang terdaftar untuk melanjutkan pembelajaran dan melihat riwayat kuis Anda.
+                </p>
+            </div>
+            """, unsafe_allow_html=True)
+
+            with st.form("form_login_user"):
+                email_login = st.text_input(
+                    "Email *",
+                    value=st.session_state.get("auth_prefill_email", ""),
+                    placeholder="nama.lengkap@email.com",
+                )
+                password_login = st.text_input(
+                    "Kata Sandi *",
+                    type="password",
+                    placeholder="Masukkan kata sandi Anda (min. 8 karakter)",
+                )
+                btn_login = st.form_submit_button("🔓 Masuk ke ReproGuide", use_container_width=True)
+
+            if btn_login:
+                clean_email = (email_login or "").strip().lower()
+                if not clean_email or not EMAIL_REGEX.match(clean_email):
+                    st.error("⚠️ Format email tidak valid. Contoh: johndoe@reproguide.id")
+                elif len(password_login or "") < 8:
+                    st.error("⚠️ Kata sandi minimal terdiri atas 8 karakter.")
+                else:
+                    user = authenticate_user(clean_email, password_login)
+                    if user:
+                        st.session_state["auth_prefill_email"] = ""
+                        _apply_authenticated_user(user)
+                        st.rerun()
+                    else:
+                        st.error("❌ Email atau kata sandi tidak sesuai. Silakan periksa kembali.")
+
+            with st.expander("ℹ️ Akun Demo untuk Pengujian", expanded=False):
+                st.caption("Anda dapat langsung mencoba aplikasi menggunakan salah satu akun demo berikut:")
+                for spec in DEMO_ACCOUNTS_SPEC:
+                    st.markdown(
+                        f"- **{spec['nama_lengkap']}** ({spec['zona_default']} — {format_age_range_label(spec['rentang_usia_default'])})  \n"
+                        f"  Email: `{spec['email']}` | Kata Sandi: `{spec['password']}`"
+                    )
+        else:
+            st.markdown("""
+            <div class="content-card">
+                <h4 style="margin-top: 0; margin-bottom: 0.3rem;">📝 Daftar Akun Baru ReproGuide</h4>
+                <p style="font-size: 0.92rem; color: #475569; margin-bottom: 0;">
+                    Lengkapi data diri dan pilih Zona serta Rentang Usia default Anda untuk pengalaman belajar yang terpersonalisasi.
+                </p>
+            </div>
+            """, unsafe_allow_html=True)
+
+            reg_zona = st.radio(
+                "Zona Pembelajaran Default *",
+                options=ZONA_LIST,
+                format_func=lambda z: f"{ZONA_CONFIG[z]['ikon']} {ZONA_CONFIG[z]['label']}",
+                horizontal=True,
+                key="reg_zona",
+            )
+            reg_age_options = get_age_ranges_by_zona(reg_zona)
+            reg_age = st.selectbox(
+                "Rentang Usia Default *",
+                options=reg_age_options,
+                format_func=format_age_range_label,
+                key="reg_age",
+            )
+
+            with st.form("form_register_user"):
+                reg_nama = st.text_input("Nama Lengkap *", placeholder="John Doe")
+                reg_email = st.text_input("Email *", placeholder="nama.lengkap@email.com")
+                reg_pw = st.text_input(
+                    "Kata Sandi *",
+                    type="password",
+                    placeholder="Minimal 8 karakter (kombinasi huruf, angka, simbol)",
+                )
+                reg_pw_confirm = st.text_input(
+                    "Konfirmasi Kata Sandi *",
+                    type="password",
+                    placeholder="Ulangi kata sandi Anda",
+                )
+                btn_register = st.form_submit_button("📝 Daftar Akun Baru", use_container_width=True)
+
+            if btn_register:
+                try:
+                    new_user = register_user(
+                        nama_lengkap=reg_nama,
+                        email=reg_email,
+                        password=reg_pw,
+                        confirm_password=reg_pw_confirm,
+                        zona_default=reg_zona,
+                        rentang_usia_default=reg_age,
+                    )
+                except ValueError as err:
+                    st.error(f"⚠️ {err}")
+                else:
+                    st.session_state["auth_prefill_email"] = new_user["email"]
+                    st.session_state["auth_mode"] = "Login"
+                    st.session_state["auth_flash_message"] = (
+                        f"🎉 Akun atas nama **{new_user['nama_lengkap']}** berhasil didaftarkan! "
+                        "Silakan masuk menggunakan email dan kata sandi Anda."
+                    )
+                    st.rerun()
+
+
+# ==============================================================================
 # ROUTER APLIKASI
 # ==============================================================================
 def main():
@@ -1482,6 +1758,12 @@ def main():
         ),
         unsafe_allow_html=True,
     )
+
+    is_admin_access = is_admin_route_active() or st.session_state.get("admin_authenticated", False)
+    if not st.session_state.get("user_authenticated", False) and not is_admin_access:
+        render_auth_page()
+        return
+
     render_sidebar()
 
     current_page = st.session_state["nav_page"]
